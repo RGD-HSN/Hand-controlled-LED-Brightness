@@ -1,0 +1,100 @@
+import cv2
+import mediapipe as mp
+import numpy as np
+from pyfirmata import Arduino
+import time
+
+# ---------- Arduino Setup ----------
+PORT = "/dev/tty.usbmodem11201"  # change if needed
+board = Arduino(PORT)
+time.sleep(2)
+
+led_pins = [
+    board.get_pin('d:3:p'),
+    board.get_pin('d:5:p'),
+    board.get_pin('d:6:p'),
+    board.get_pin('d:9:p'),
+    board.get_pin('d:10:p'),
+    board.get_pin('d:11:p')
+]
+
+# ---------- MediaPipe Setup ----------
+mp_hands = mp.solutions.hands
+hands = mp_hands.Hands(
+    min_detection_confidence=0.7,
+    min_tracking_confidence=0.7
+)
+mp_draw = mp.solutions.drawing_utils
+
+# ---------- Camera ----------
+cap = cv2.VideoCapture(0)
+
+# Distance limits (pixels)
+MIN_DIST = 20     # fingers touching
+MAX_DIST = 200    # fingers far apart
+
+def map_value(x, in_min, in_max, out_min, out_max):
+    return int(np.clip(
+        (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min,
+        out_min,
+        out_max
+    ))
+
+while True:
+    success, frame = cap.read()
+    if not success:
+        break
+
+    frame = cv2.flip(frame, 1)
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    result = hands.process(rgb)
+
+    if result.multi_hand_landmarks:
+        for hand_landmarks in result.multi_hand_landmarks:
+
+            h, w, _ = frame.shape
+
+            # Thumb tip (4)
+            x1 = int(hand_landmarks.landmark[4].x * w)
+            y1 = int(hand_landmarks.landmark[4].y * h)
+
+            # Index tip (8)
+            x2 = int(hand_landmarks.landmark[8].x * w)
+            y2 = int(hand_landmarks.landmark[8].y * h)
+
+            # Draw points and line
+            cv2.circle(frame, (x1, y1), 8, (255, 0, 255), -1)
+            cv2.circle(frame, (x2, y2), 8, (255, 0, 255), -1)
+            cv2.line(frame, (x1, y1), (x2, y2), (0, 255, 0), 3)
+
+            # Pixel distance
+            distance = int(np.hypot(x2 - x1, y2 - y1))
+
+            # Map distance → brightness (0–255)
+            brightness = map_value(distance, MIN_DIST, MAX_DIST, 0, 255)
+
+            # Send SAME brightness to ALL LEDs
+            for led in led_pins:
+                led.write(brightness / 255.0)
+
+            # Display info
+            cv2.putText(frame, f"Dist: {distance}px",
+                        (10, 40), cv2.FONT_HERSHEY_SIMPLEX,
+                        1, (0, 255, 0), 2)
+
+            cv2.putText(frame, f"Brightness: {brightness}",
+                        (10, 80), cv2.FONT_HERSHEY_SIMPLEX,
+                        1, (0, 255, 0), 2)
+
+            mp_draw.draw_landmarks(
+                frame, hand_landmarks, mp_hands.HAND_CONNECTIONS
+            )
+
+    cv2.imshow("LED Brightness Control", frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+board.exit()
